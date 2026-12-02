@@ -2,6 +2,13 @@
 
 BASE_API_URL = "https://api.mykurve.com"
 
+# Seconds to wait for each request. The API can be slow at times, so keep this generous.
+DEFAULT_TIMEOUT = 20
+# Total tries per request when the connection fails or times out (1 = no retry).
+DEFAULT_ATTEMPTS = 2
+# Seconds to wait before retrying. Multiplied by the attempt number.
+RETRY_BACKOFF = 1
+
 TOKEN = f"{BASE_API_URL}/connect/token"
 CUSTOMER_ACCOUNTS = f"{BASE_API_URL}/api/Pages/CustomerAccounts"
 MY_INFORMATION = f"{BASE_API_URL}/api/Pages/MyInformation?accountNumber="
