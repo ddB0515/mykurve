@@ -1,11 +1,13 @@
 """Parses data from the mykurve API"""
+import asyncio
 import httpx
 import logging
 import pyotp
 from datetime import datetime
 from typing import Optional
 
-from .const import TOKEN, MY_INFORMATION, DASHBOARD, CUSTOMER_ACCOUNTS, mykurve_headers, CONSUMPTION_GRAPH
+from .const import TOKEN, MY_INFORMATION, DASHBOARD, CUSTOMER_ACCOUNTS, mykurve_headers, CONSUMPTION_GRAPH, \
+    DEFAULT_TIMEOUT, DEFAULT_ATTEMPTS, RETRY_BACKOFF
 from .data_classes import AccountInfo, Accounts, Account, Token, Dashboard, TimeRange, PagedMeterReading, \
     ConsumptionMeter, Tariff, ConsumptionAverages, TariffHistory, ConsumptionGraph
 from .exceptions import NotAuthenticated, AuthenticationFailed, MfaCodeRequired
@@ -15,8 +17,33 @@ _LOGGER = logging.getLogger(__name__)
 class MyKurveApi:
     """mykurve API"""
 
-    def __init__(self):
-        _LOGGER.debug("MyKurveApi initialised")
+    def __init__(self, timeout: float = DEFAULT_TIMEOUT, attempts: int = DEFAULT_ATTEMPTS):
+        """Create the API client.
+
+        `timeout` is the number of seconds to wait for each request. `attempts` is how many
+        times a request is tried when the connection fails or times out (1 means no retry).
+        """
+        self._timeout = timeout
+        self._attempts = max(1, attempts)
+        _LOGGER.debug("MyKurveApi initialised (timeout=%ss, attempts=%s)", timeout, self._attempts)
+
+    async def _request(self, client: httpx.AsyncClient, method: str, url: str, **kwargs) -> httpx.Response:
+        """Send a request, retrying when the connection fails or times out.
+
+        HTTP error responses (4xx/5xx) are returned as-is and are not retried.
+        """
+        for attempt in range(1, self._attempts + 1):
+            try:
+                return await client.request(method, url, timeout=self._timeout, **kwargs)
+            except httpx.TransportError as err:
+                # Covers timeouts as well as connection errors.
+                if attempt >= self._attempts:
+                    raise
+                _LOGGER.debug(
+                    "%s %s failed (%s), retrying (%s/%s)",
+                    method, url.split("?")[0], type(err).__name__, attempt + 1, self._attempts,
+                )
+                await asyncio.sleep(RETRY_BACKOFF * attempt)
 
     async def get_token(
         self,
@@ -45,7 +72,7 @@ class MyKurveApi:
 
         try:
             async with httpx.AsyncClient() as client:
-                response = await client.post(TOKEN, headers=headers, data=data, timeout=5)
+                response = await self._request(client, "POST", TOKEN, headers=headers, data=data)
 
                 if response.status_code == 200:
                     return Token(**response.json())
@@ -61,7 +88,7 @@ class MyKurveApi:
                             raise MfaCodeRequired("Account requires a 2FA code: pass mfa_code or mfa_secret")
 
                         mfa_data = {**data, "mfaCode": code, "rememberMe": "true"}
-                        mfa_response = await client.post(TOKEN, headers=headers, data=mfa_data, timeout=5)
+                        mfa_response = await self._request(client, "POST", TOKEN, headers=headers, data=mfa_data)
 
                         if mfa_response.status_code == 200:
                             return Token(**mfa_response.json())
@@ -83,7 +110,7 @@ class MyKurveApi:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
-            response = await client.get(CUSTOMER_ACCOUNTS, headers=headers, timeout=3)
+            response = await self._request(client, "GET", CUSTOMER_ACCOUNTS, headers=headers)
 
             if response.status_code == 200:
                 accounts_data = response.json()
@@ -96,7 +123,7 @@ class MyKurveApi:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
-            response = await client.get(f"{MY_INFORMATION}{account_number}", headers=headers, timeout=3)
+            response = await self._request(client, "GET", f"{MY_INFORMATION}{account_number}", headers=headers)
 
             if response.status_code == 200:
                 account_info = response.json()
@@ -108,7 +135,7 @@ class MyKurveApi:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
-            response = await client.get(f"{DASHBOARD}{account_number}", headers=headers, timeout=3)
+            response = await self._request(client, "GET", f"{DASHBOARD}{account_number}", headers=headers)
 
             if response.status_code == 200:
                 dashboard_json = response.json()
@@ -160,7 +187,7 @@ class MyKurveApi:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
-            response = await client.get(f"{CONSUMPTION_GRAPH}{account_number}&timeRange={timeRange.value}&page={page}", headers=headers, timeout=3)
+            response = await self._request(client, "GET", f"{CONSUMPTION_GRAPH}{account_number}&timeRange={timeRange.value}&page={page}", headers=headers)
 
             if response.status_code == 200:
                 consumption_graph = response.json()

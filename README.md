@@ -11,6 +11,9 @@ try to help/fix in mean time
   generated) or `mfa_secret` (the base32 secret from the QR code shown during 2FA
   setup) to `get_token()`. With `mfa_secret`, the code is generated for you via TOTP.
   If 2FA is required and neither is passed, `get_token()` raises `MfaCodeRequired`.
+- Each request waits up to 20 seconds and is tried twice if the connection fails or
+  times out. HTTP error responses (4xx/5xx) are not retried. Change this with
+  `MyKurveApi(timeout=30, attempts=3)`; `attempts=1` turns retrying off.
 
 ### How to use 
 
