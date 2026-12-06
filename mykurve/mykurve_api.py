@@ -116,6 +116,8 @@ class MyKurveApi:
                 accounts_data = response.json()
                 accounts_list = [Account(**account) for account in accounts_data.get("accounts", [])]
                 return Accounts(accounts=accounts_list)
+            if response.status_code == 401:
+                raise NotAuthenticated("Token rejected: 401")
             raise RuntimeError(f"Failed to retrieve account number: {response.status_code}")
 
     async def get_account_info(self, token: str, account_number: str) -> AccountInfo:
@@ -128,6 +130,8 @@ class MyKurveApi:
             if response.status_code == 200:
                 account_info = response.json()
                 return AccountInfo(**account_info)
+            if response.status_code == 401:
+                raise NotAuthenticated("Token rejected: 401")
             raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
 
     async def get_dashboard(self, token: str, account_number: str) -> Dashboard:
@@ -180,6 +184,8 @@ class MyKurveApi:
                     utility=dashboard_json["utility"],
                     utilityType=dashboard_json["utilityType"]
                 )
+            if response.status_code == 401:
+                raise NotAuthenticated("Token rejected: 401")
             raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
 
     async def get_consumption_graph(self, token: str, account_number: str, timeRange: TimeRange, page: int) -> ConsumptionGraph:
@@ -192,6 +198,8 @@ class MyKurveApi:
             if response.status_code == 200:
                 consumption_graph = response.json()
                 return self.parse_dashboard_data(consumption_graph)
+            if response.status_code == 401:
+                raise NotAuthenticated("Token rejected: 401")
             raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
 
     def parse_dashboard_data(self, consumption_graph):
