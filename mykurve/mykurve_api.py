@@ -3,16 +3,38 @@ import asyncio
 import httpx
 import logging
 import pyotp
+import re
 from datetime import datetime
 from typing import Optional
 
 from .const import TOKEN, MY_INFORMATION, DASHBOARD, CUSTOMER_ACCOUNTS, mykurve_headers, CONSUMPTION_GRAPH, \
     DEFAULT_TIMEOUT, DEFAULT_ATTEMPTS, RETRY_BACKOFF
 from .data_classes import AccountInfo, Accounts, Account, Token, Dashboard, TimeRange, PagedMeterReading, \
-    ConsumptionMeter, Tariff, ConsumptionAverages, TariffHistory, ConsumptionGraph
+    ConsumptionMeter, Tariff, ConsumptionAverages, TariffHistory, ConsumptionGraph, from_dict
 from .exceptions import NotAuthenticated, AuthenticationFailed, MfaCodeRequired
 
 _LOGGER = logging.getLogger(__name__)
+
+_FRACTION = re.compile(r"\.(\d+)")
+
+
+def _parse_datetime(value) -> Optional[datetime]:
+    """Parse one of Kurve's ISO 8601 timestamps, e.g. 2026-12-02T18:31:01.1203036+00:00.
+
+    Kurve sends up to 7 fractional digits, which datetime.fromisoformat rejects before
+    Python 3.11, so the fraction is cut or padded to 6 digits first. A trailing Z is
+    likewise only accepted from 3.11, so it is turned into +00:00. Returns None for
+    None or a value that can't be parsed.
+    """
+    if value is None or isinstance(value, datetime):
+        return value
+    try:
+        text = _FRACTION.sub(lambda m: "." + m.group(1)[:6].ljust(6, "0"), value, count=1)
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        _LOGGER.debug("Could not parse date %r", value)
+        return None
+
 
 class MyKurveApi:
     """mykurve API"""
@@ -75,7 +97,7 @@ class MyKurveApi:
                 response = await self._request(client, "POST", TOKEN, headers=headers, data=data)
 
                 if response.status_code == 200:
-                    return Token(**response.json())
+                    return from_dict(Token, response.json())
 
                 if response.status_code == 401:
                     raise AuthenticationFailed("Unexpected status code: " + str(response.status_code))
@@ -91,7 +113,7 @@ class MyKurveApi:
                         mfa_response = await self._request(client, "POST", TOKEN, headers=headers, data=mfa_data)
 
                         if mfa_response.status_code == 200:
-                            return Token(**mfa_response.json())
+                            return from_dict(Token, mfa_response.json())
 
                         if mfa_response.status_code == 401:
                             raise AuthenticationFailed("Unexpected status code: " + str(mfa_response.status_code))
@@ -114,7 +136,7 @@ class MyKurveApi:
 
             if response.status_code == 200:
                 accounts_data = response.json()
-                accounts_list = [Account(**account) for account in accounts_data.get("accounts", [])]
+                accounts_list = [from_dict(Account, account) for account in accounts_data.get("accounts", [])]
                 return Accounts(accounts=accounts_list)
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
@@ -129,7 +151,10 @@ class MyKurveApi:
 
             if response.status_code == 200:
                 account_info = response.json()
-                return AccountInfo(**account_info)
+                info = from_dict(AccountInfo, account_info)
+                info.moveInDate = _parse_datetime(info.moveInDate)
+                info.moveOutDate = _parse_datetime(info.moveOutDate)
+                return info
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
             raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
@@ -144,45 +169,47 @@ class MyKurveApi:
             if response.status_code == 200:
                 dashboard_json = response.json()
                 # Create the dataclass object
-                tariffs = [Tariff(**tariff) for tariff in dashboard_json['tariffHistory']['tariffs']]
-                tariff_in_force_now = Tariff(**dashboard_json['tariffHistory']['tariffInForceNow'])
+                tariffs = [from_dict(Tariff, tariff) for tariff in dashboard_json['tariffHistory']['tariffs']]
+                tariff_in_force_now = from_dict(Tariff, dashboard_json['tariffHistory']['tariffInForceNow'])
+                for tariff in [*tariffs, tariff_in_force_now]:
+                    tariff.tariffChangeDate = _parse_datetime(tariff.tariffChangeDate)
                 tariff_history = TariffHistory(tariffs=tariffs, tariffInForceNow=tariff_in_force_now)
 
                 return Dashboard(
-                    customerNumber=dashboard_json["customerNumber"],
-                    accountNumber=dashboard_json["accountNumber"],
-                    primaryConsumerNumber=dashboard_json["primaryConsumerNumber"],
-                    firstName=dashboard_json["firstName"],
-                    lastName=dashboard_json["lastName"],
-                    initials=dashboard_json["initials"],
-                    email=dashboard_json["email"],
-                    creditThreshold=dashboard_json["creditThreshold"],
-                    lastKnownVelocityBalance=dashboard_json["lastKnownVelocityBalance"],
-                    lastKnownVelocityBalanceDate=dashboard_json["lastKnownVelocityBalanceDate"],
-                    lastPayAmount=dashboard_json["lastPayAmount"],
-                    consumptionBalance=dashboard_json["consumptionBalance"],
-                    combinedBalance=dashboard_json["combinedBalance"],
-                    emergencyCreditAllowance=dashboard_json["emergencyCreditAllowance"],
-                    emergencyCreditIsActive=dashboard_json["emergencyCreditIsActive"],
-                    isEmergencyCreditAvailable=dashboard_json["isEmergencyCreditAvailable"],
-                    emergencyCreditActivationDate=dashboard_json["emergencyCreditActivationDate"],
-                    emergencyCreditConsumptionBalanace=dashboard_json["emergencyCreditConsumptionBalanace"],
-                    emergencyCreditRemaining=dashboard_json["emergencyCreditRemaining"],
-                    lastMeterReadingDate=dashboard_json["lastMeterReadingDate"],
-                    lastMeterReading=dashboard_json["lastMeterReading"],
-                    todaysUsage=dashboard_json["todaysUsage"],
-                    todaysUsageCost=dashboard_json["todaysUsageCost"],
-                    valveStatus=dashboard_json["valveStatus"],
-                    payPointNumber=dashboard_json["payPointNumber"],
-                    inHouseDisplaySerialNumber=dashboard_json["inHouseDisplaySerialNumber"],
-                    agedDebtAmount=dashboard_json["agedDebtAmount"],
-                    agedDebtAmountDateTime=dashboard_json["agedDebtAmountDateTime"],
-                    paymentPlan=dashboard_json["paymentPlan"],
-                    paymentPlanActivationDate=dashboard_json["paymentPlanActivationDate"],
-                    amountPaid=dashboard_json["amountPaid"],
+                    customerNumber=dashboard_json.get("customerNumber"),
+                    accountNumber=dashboard_json.get("accountNumber"),
+                    primaryConsumerNumber=dashboard_json.get("primaryConsumerNumber"),
+                    firstName=dashboard_json.get("firstName"),
+                    lastName=dashboard_json.get("lastName"),
+                    initials=dashboard_json.get("initials"),
+                    email=dashboard_json.get("email"),
+                    creditThreshold=dashboard_json.get("creditThreshold"),
+                    lastKnownVelocityBalance=dashboard_json.get("lastKnownVelocityBalance"),
+                    lastKnownVelocityBalanceDate=_parse_datetime(dashboard_json.get("lastKnownVelocityBalanceDate")),
+                    lastPayAmount=dashboard_json.get("lastPayAmount"),
+                    consumptionBalance=dashboard_json.get("consumptionBalance"),
+                    combinedBalance=dashboard_json.get("combinedBalance"),
+                    emergencyCreditAllowance=dashboard_json.get("emergencyCreditAllowance"),
+                    emergencyCreditIsActive=dashboard_json.get("emergencyCreditIsActive"),
+                    isEmergencyCreditAvailable=dashboard_json.get("isEmergencyCreditAvailable"),
+                    emergencyCreditActivationDate=_parse_datetime(dashboard_json.get("emergencyCreditActivationDate")),
+                    emergencyCreditConsumptionBalanace=dashboard_json.get("emergencyCreditConsumptionBalanace"),
+                    emergencyCreditRemaining=dashboard_json.get("emergencyCreditRemaining"),
+                    lastMeterReadingDate=_parse_datetime(dashboard_json.get("lastMeterReadingDate")),
+                    lastMeterReading=dashboard_json.get("lastMeterReading"),
+                    todaysUsage=dashboard_json.get("todaysUsage"),
+                    todaysUsageCost=dashboard_json.get("todaysUsageCost"),
+                    valveStatus=dashboard_json.get("valveStatus"),
+                    payPointNumber=dashboard_json.get("payPointNumber"),
+                    inHouseDisplaySerialNumber=dashboard_json.get("inHouseDisplaySerialNumber"),
+                    agedDebtAmount=dashboard_json.get("agedDebtAmount"),
+                    agedDebtAmountDateTime=_parse_datetime(dashboard_json.get("agedDebtAmountDateTime")),
+                    paymentPlan=dashboard_json.get("paymentPlan"),
+                    paymentPlanActivationDate=_parse_datetime(dashboard_json.get("paymentPlanActivationDate")),
+                    amountPaid=dashboard_json.get("amountPaid"),
                     tariffHistory=tariff_history,
-                    utility=dashboard_json["utility"],
-                    utilityType=dashboard_json["utilityType"]
+                    utility=dashboard_json.get("utility"),
+                    utilityType=dashboard_json.get("utilityType")
                 )
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
@@ -206,8 +233,8 @@ class MyKurveApi:
         # For the consumptionMeter
         paged_meter_readings = [
             PagedMeterReading(
-                periodStartUtc=datetime.fromisoformat(item['periodStartUtc']),
-                readTimeUtc=datetime.fromisoformat(item['readTimeUtc']),
+                periodStartUtc=_parse_datetime(item['periodStartUtc']),
+                readTimeUtc=_parse_datetime(item['readTimeUtc']),
                 actualValue=item['actualValue'],
                 consumptionValue=item['consumptionValue'],
                 consumptionCost=item['consumptionCost'],
@@ -235,7 +262,7 @@ class MyKurveApi:
                 pricingPlanDescription=item['pricingPlanDescription'],
                 rate=item['rate'],
                 standingCharge=item['standingCharge'],
-                tariffChangeDate=datetime.fromisoformat(item['tariffChangeDate'])
+                tariffChangeDate=_parse_datetime(item['tariffChangeDate'])
             )
             for item in consumption_graph['tariffHistory']['tariffs']
         ]
@@ -248,7 +275,7 @@ class MyKurveApi:
             pricingPlanDescription=tariff_in_force_now['pricingPlanDescription'],
             rate=tariff_in_force_now['rate'],
             standingCharge=tariff_in_force_now['standingCharge'],
-            tariffChangeDate=datetime.fromisoformat(tariff_in_force_now['tariffChangeDate'])
+            tariffChangeDate=_parse_datetime(tariff_in_force_now['tariffChangeDate'])
         )
 
         tariff_history = TariffHistory(tariffs=tariffs, tariffInForceNow=tariff_in_force_now)

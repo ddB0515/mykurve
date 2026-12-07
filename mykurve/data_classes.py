@@ -1,7 +1,17 @@
 from typing import List, Optional
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from enum import Enum
+
+
+def from_dict(cls, data: dict):
+    """Build dataclass `cls` from an API response, ignoring fields it doesn't define.
+
+    Kurve can add new fields at any time; passing them straight to the dataclass
+    would raise TypeError and break the call.
+    """
+    known = {field.name for field in fields(cls)}
+    return cls(**{key: value for key, value in data.items() if key in known})
 
 class TimeRange(Enum):
     DAY = 'Day'
@@ -45,7 +55,7 @@ class AccountInfo:
     suburb: None
     postcode: str
     moveInDate: datetime
-    moveOutDate: None
+    moveOutDate: Optional[datetime]
     utility: str
     utilityType: str
     supplier: str
