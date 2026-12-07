@@ -103,7 +103,7 @@ class MyKurveApi:
         except (NotAuthenticated, AuthenticationFailed, MfaCodeRequired):
             raise
         except Exception as e:
-            raise RuntimeError('REQUEST [ %s ] failed! err: %s' % ("get_token", e))
+            raise RuntimeError('REQUEST [ %s ] failed! err: %s' % ("get_token", e)) from e
 
     async def get_accounts(self, token: str) -> Accounts:
         async with httpx.AsyncClient() as client:
