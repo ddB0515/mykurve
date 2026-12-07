@@ -4,6 +4,7 @@ import httpx
 import logging
 import pyotp
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Optional
 
@@ -11,7 +12,7 @@ from .const import TOKEN, MY_INFORMATION, DASHBOARD, CUSTOMER_ACCOUNTS, mykurve_
     DEFAULT_TIMEOUT, DEFAULT_ATTEMPTS, RETRY_BACKOFF
 from .data_classes import AccountInfo, Accounts, Account, Token, Dashboard, TimeRange, PagedMeterReading, \
     ConsumptionMeter, Tariff, ConsumptionAverages, TariffHistory, ConsumptionGraph, from_dict
-from .exceptions import NotAuthenticated, AuthenticationFailed, MfaCodeRequired
+from .exceptions import ApiException, NotAuthenticated, AuthenticationFailed, MfaCodeRequired
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,18 +37,54 @@ def _parse_datetime(value) -> Optional[datetime]:
         return None
 
 
+def _is_invalid_grant(response: httpx.Response) -> bool:
+    """True for Kurve's 400 invalid_grant answer to a wrong user name, password or 2FA code."""
+    if response.status_code != 400:
+        return False
+    try:
+        return response.json().get("error") == "invalid_grant"
+    except ValueError:
+        return False
+
+
+def _error_text(response: httpx.Response) -> str:
+    """The error_description from a token error response, or the status code."""
+    try:
+        return response.json().get("error_description") or str(response.status_code)
+    except ValueError:
+        return str(response.status_code)
+
+
 class MyKurveApi:
     """mykurve API"""
 
-    def __init__(self, timeout: float = DEFAULT_TIMEOUT, attempts: int = DEFAULT_ATTEMPTS):
+    def __init__(
+        self,
+        timeout: float = DEFAULT_TIMEOUT,
+        attempts: int = DEFAULT_ATTEMPTS,
+        client: Optional[httpx.AsyncClient] = None,
+    ):
         """Create the API client.
 
         `timeout` is the number of seconds to wait for each request. `attempts` is how many
         times a request is tried when the connection fails or times out (1 means no retry).
+        `client` is an httpx.AsyncClient to send every request through, e.g. one shared by
+        the application; the caller owns it and closes it. Without one, each call opens
+        and closes its own client.
         """
         self._timeout = timeout
         self._attempts = max(1, attempts)
+        self._client = client
         _LOGGER.debug("MyKurveApi initialised (timeout=%ss, attempts=%s)", timeout, self._attempts)
+
+    @asynccontextmanager
+    async def _session(self):
+        """Yield the client passed to __init__, or a new one that is closed afterwards."""
+        if self._client is not None:
+            yield self._client
+        else:
+            async with httpx.AsyncClient() as client:
+                yield client
 
     async def _request(self, client: httpx.AsyncClient, method: str, url: str, **kwargs) -> httpx.Response:
         """Send a request, retrying when the connection fails or times out.
@@ -56,7 +93,10 @@ class MyKurveApi:
         """
         for attempt in range(1, self._attempts + 1):
             try:
-                return await client.request(method, url, timeout=self._timeout, **kwargs)
+                # A shared client may follow redirects by default; this library never has.
+                return await client.request(
+                    method, url, timeout=self._timeout, follow_redirects=False, **kwargs
+                )
             except httpx.TransportError as err:
                 # Covers timeouts as well as connection errors.
                 if attempt >= self._attempts:
@@ -93,7 +133,7 @@ class MyKurveApi:
         }
 
         try:
-            async with httpx.AsyncClient() as client:
+            async with self._session() as client:
                 response = await self._request(client, "POST", TOKEN, headers=headers, data=data)
 
                 if response.status_code == 200:
@@ -115,20 +155,30 @@ class MyKurveApi:
                         if mfa_response.status_code == 200:
                             return from_dict(Token, mfa_response.json())
 
-                        if mfa_response.status_code == 401:
-                            raise AuthenticationFailed("Unexpected status code: " + str(mfa_response.status_code))
+                        if mfa_response.status_code == 401 or _is_invalid_grant(mfa_response):
+                            raise AuthenticationFailed("Login rejected: " + _error_text(mfa_response))
 
-                        raise NotAuthenticated("Unexpected status code: " + str(mfa_response.status_code))
+                        if mfa_response.status_code == 400:
+                            raise NotAuthenticated("Unexpected status code: " + str(mfa_response.status_code))
+
+                        raise ApiException("Unexpected status code: " + str(mfa_response.status_code))
+
+                    if error.get("error") == "invalid_grant":
+                        # Wrong user name or password: Kurve answers 400 invalid_grant
+                        # "Invalid user name, password or MFA code".
+                        raise AuthenticationFailed("Login rejected: " + _error_text(response))
 
                     raise NotAuthenticated("Unexpected status code: " + str(response.status_code))
 
-        except (NotAuthenticated, AuthenticationFailed, MfaCodeRequired):
+                raise ApiException("Unexpected status code: " + str(response.status_code))
+
+        except (ApiException, NotAuthenticated, AuthenticationFailed, MfaCodeRequired):
             raise
         except Exception as e:
-            raise RuntimeError('REQUEST [ %s ] failed! err: %s' % ("get_token", e)) from e
+            raise ApiException('REQUEST [ %s ] failed! err: %s' % ("get_token", e)) from e
 
     async def get_accounts(self, token: str) -> Accounts:
-        async with httpx.AsyncClient() as client:
+        async with self._session() as client:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
@@ -140,10 +190,10 @@ class MyKurveApi:
                 return Accounts(accounts=accounts_list)
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
-            raise RuntimeError(f"Failed to retrieve account number: {response.status_code}")
+            raise ApiException(f"Failed to retrieve accounts: {response.status_code}")
 
     async def get_account_info(self, token: str, account_number: str) -> AccountInfo:
-        async with httpx.AsyncClient() as client:
+        async with self._session() as client:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
@@ -157,10 +207,10 @@ class MyKurveApi:
                 return info
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
-            raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
+            raise ApiException(f"Failed to retrieve account info: {response.status_code}")
 
     async def get_dashboard(self, token: str, account_number: str) -> Dashboard:
-        async with httpx.AsyncClient() as client:
+        async with self._session() as client:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
@@ -213,10 +263,10 @@ class MyKurveApi:
                 )
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
-            raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
+            raise ApiException(f"Failed to retrieve dashboard: {response.status_code}")
 
     async def get_consumption_graph(self, token: str, account_number: str, timeRange: TimeRange, page: int) -> ConsumptionGraph:
-        async with httpx.AsyncClient() as client:
+        async with self._session() as client:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
@@ -227,7 +277,7 @@ class MyKurveApi:
                 return self.parse_dashboard_data(consumption_graph)
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
-            raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
+            raise ApiException(f"Failed to retrieve consumption graph: {response.status_code}")
 
     def parse_dashboard_data(self, consumption_graph):
         # For the consumptionMeter
