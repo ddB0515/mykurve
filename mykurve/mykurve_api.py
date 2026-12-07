@@ -9,7 +9,7 @@ from typing import Optional
 from .const import TOKEN, MY_INFORMATION, DASHBOARD, CUSTOMER_ACCOUNTS, mykurve_headers, CONSUMPTION_GRAPH, \
     DEFAULT_TIMEOUT, DEFAULT_ATTEMPTS, RETRY_BACKOFF
 from .data_classes import AccountInfo, Accounts, Account, Token, Dashboard, TimeRange, PagedMeterReading, \
-    ConsumptionMeter, Tariff, ConsumptionAverages, TariffHistory, ConsumptionGraph
+    ConsumptionMeter, Tariff, ConsumptionAverages, TariffHistory, ConsumptionGraph, from_dict
 from .exceptions import NotAuthenticated, AuthenticationFailed, MfaCodeRequired
 
 _LOGGER = logging.getLogger(__name__)
@@ -75,7 +75,7 @@ class MyKurveApi:
                 response = await self._request(client, "POST", TOKEN, headers=headers, data=data)
 
                 if response.status_code == 200:
-                    return Token(**response.json())
+                    return from_dict(Token, response.json())
 
                 if response.status_code == 401:
                     raise AuthenticationFailed("Unexpected status code: " + str(response.status_code))
@@ -91,7 +91,7 @@ class MyKurveApi:
                         mfa_response = await self._request(client, "POST", TOKEN, headers=headers, data=mfa_data)
 
                         if mfa_response.status_code == 200:
-                            return Token(**mfa_response.json())
+                            return from_dict(Token, mfa_response.json())
 
                         if mfa_response.status_code == 401:
                             raise AuthenticationFailed("Unexpected status code: " + str(mfa_response.status_code))
@@ -114,7 +114,7 @@ class MyKurveApi:
 
             if response.status_code == 200:
                 accounts_data = response.json()
-                accounts_list = [Account(**account) for account in accounts_data.get("accounts", [])]
+                accounts_list = [from_dict(Account, account) for account in accounts_data.get("accounts", [])]
                 return Accounts(accounts=accounts_list)
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
@@ -129,7 +129,7 @@ class MyKurveApi:
 
             if response.status_code == 200:
                 account_info = response.json()
-                return AccountInfo(**account_info)
+                return from_dict(AccountInfo, account_info)
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
             raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
@@ -144,8 +144,8 @@ class MyKurveApi:
             if response.status_code == 200:
                 dashboard_json = response.json()
                 # Create the dataclass object
-                tariffs = [Tariff(**tariff) for tariff in dashboard_json['tariffHistory']['tariffs']]
-                tariff_in_force_now = Tariff(**dashboard_json['tariffHistory']['tariffInForceNow'])
+                tariffs = [from_dict(Tariff, tariff) for tariff in dashboard_json['tariffHistory']['tariffs']]
+                tariff_in_force_now = from_dict(Tariff, dashboard_json['tariffHistory']['tariffInForceNow'])
                 tariff_history = TariffHistory(tariffs=tariffs, tariffInForceNow=tariff_in_force_now)
 
                 return Dashboard(
