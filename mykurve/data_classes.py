@@ -55,7 +55,7 @@ class AccountInfo:
     suburb: None
     postcode: str
     moveInDate: datetime
-    moveOutDate: None
+    moveOutDate: Optional[datetime]
     utility: str
     utilityType: str
     supplier: str
