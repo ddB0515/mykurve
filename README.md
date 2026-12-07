@@ -17,6 +17,11 @@ try to help/fix in mean time
 - To reuse one `httpx.AsyncClient` for every request (for example the shared client of
   the application you run in), pass it as `MyKurveApi(client=my_client)`. You keep
   ownership and close it yourself. Without it, each call opens and closes its own client.
+- Errors: a wrong user name, password or 2FA code raises `AuthenticationFailed`; a
+  rejected access token raises `NotAuthenticated`; an unexpected status code, or a
+  login request that fails to connect, raises `ApiException` (also a `RuntimeError`).
+  All of them are `MyKurveApiException`. A data call that can't connect raises the
+  `httpx` error.
 
 ### How to use 
 

@@ -12,7 +12,7 @@ from .const import TOKEN, MY_INFORMATION, DASHBOARD, CUSTOMER_ACCOUNTS, mykurve_
     DEFAULT_TIMEOUT, DEFAULT_ATTEMPTS, RETRY_BACKOFF
 from .data_classes import AccountInfo, Accounts, Account, Token, Dashboard, TimeRange, PagedMeterReading, \
     ConsumptionMeter, Tariff, ConsumptionAverages, TariffHistory, ConsumptionGraph, from_dict
-from .exceptions import NotAuthenticated, AuthenticationFailed, MfaCodeRequired
+from .exceptions import ApiException, NotAuthenticated, AuthenticationFailed, MfaCodeRequired
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,6 +35,24 @@ def _parse_datetime(value) -> Optional[datetime]:
     except (TypeError, ValueError):
         _LOGGER.debug("Could not parse date %r", value)
         return None
+
+
+def _is_invalid_grant(response: httpx.Response) -> bool:
+    """True for Kurve's 400 invalid_grant answer to a wrong user name, password or 2FA code."""
+    if response.status_code != 400:
+        return False
+    try:
+        return response.json().get("error") == "invalid_grant"
+    except ValueError:
+        return False
+
+
+def _error_text(response: httpx.Response) -> str:
+    """The error_description from a token error response, or the status code."""
+    try:
+        return response.json().get("error_description") or str(response.status_code)
+    except ValueError:
+        return str(response.status_code)
 
 
 class MyKurveApi:
@@ -137,17 +155,27 @@ class MyKurveApi:
                         if mfa_response.status_code == 200:
                             return from_dict(Token, mfa_response.json())
 
-                        if mfa_response.status_code == 401:
-                            raise AuthenticationFailed("Unexpected status code: " + str(mfa_response.status_code))
+                        if mfa_response.status_code == 401 or _is_invalid_grant(mfa_response):
+                            raise AuthenticationFailed("Login rejected: " + _error_text(mfa_response))
 
-                        raise NotAuthenticated("Unexpected status code: " + str(mfa_response.status_code))
+                        if mfa_response.status_code == 400:
+                            raise NotAuthenticated("Unexpected status code: " + str(mfa_response.status_code))
+
+                        raise ApiException("Unexpected status code: " + str(mfa_response.status_code))
+
+                    if error.get("error") == "invalid_grant":
+                        # Wrong user name or password: Kurve answers 400 invalid_grant
+                        # "Invalid user name, password or MFA code".
+                        raise AuthenticationFailed("Login rejected: " + _error_text(response))
 
                     raise NotAuthenticated("Unexpected status code: " + str(response.status_code))
 
-        except (NotAuthenticated, AuthenticationFailed, MfaCodeRequired):
+                raise ApiException("Unexpected status code: " + str(response.status_code))
+
+        except (ApiException, NotAuthenticated, AuthenticationFailed, MfaCodeRequired):
             raise
         except Exception as e:
-            raise RuntimeError('REQUEST [ %s ] failed! err: %s' % ("get_token", e)) from e
+            raise ApiException('REQUEST [ %s ] failed! err: %s' % ("get_token", e)) from e
 
     async def get_accounts(self, token: str) -> Accounts:
         async with self._session() as client:
@@ -162,7 +190,7 @@ class MyKurveApi:
                 return Accounts(accounts=accounts_list)
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
-            raise RuntimeError(f"Failed to retrieve account number: {response.status_code}")
+            raise ApiException(f"Failed to retrieve accounts: {response.status_code}")
 
     async def get_account_info(self, token: str, account_number: str) -> AccountInfo:
         async with self._session() as client:
@@ -179,7 +207,7 @@ class MyKurveApi:
                 return info
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
-            raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
+            raise ApiException(f"Failed to retrieve account info: {response.status_code}")
 
     async def get_dashboard(self, token: str, account_number: str) -> Dashboard:
         async with self._session() as client:
@@ -235,7 +263,7 @@ class MyKurveApi:
                 )
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
-            raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
+            raise ApiException(f"Failed to retrieve dashboard: {response.status_code}")
 
     async def get_consumption_graph(self, token: str, account_number: str, timeRange: TimeRange, page: int) -> ConsumptionGraph:
         async with self._session() as client:
@@ -249,7 +277,7 @@ class MyKurveApi:
                 return self.parse_dashboard_data(consumption_graph)
             if response.status_code == 401:
                 raise NotAuthenticated("Token rejected: 401")
-            raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
+            raise ApiException(f"Failed to retrieve consumption graph: {response.status_code}")
 
     def parse_dashboard_data(self, consumption_graph):
         # For the consumptionMeter
