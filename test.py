@@ -1,11 +1,13 @@
 import asyncio
+import os
 
 from mykurve import MyKurveApi
 from mykurve.data_classes import TimeRange
 
-userName = "<your_username>"
-password = "<your_password>"
-mfaSecret = "<your_2fa_secret>"  # leave as-is / empty if account has no 2FA
+# Credentials come from environment variables so real ones never end up in this file.
+userName = os.environ["MYKURVE_USERNAME"]
+password = os.environ["MYKURVE_PASSWORD"]
+mfaSecret = os.environ.get("MYKURVE_MFA_SECRET")  # leave unset if the account has no 2FA
 
 async def main():
     api = MyKurveApi()
