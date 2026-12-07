@@ -14,6 +14,9 @@ try to help/fix in mean time
 - Each request waits up to 20 seconds and is tried twice if the connection fails or
   times out. HTTP error responses (4xx/5xx) are not retried. Change this with
   `MyKurveApi(timeout=30, attempts=3)`; `attempts=1` turns retrying off.
+- To reuse one `httpx.AsyncClient` for every request (for example the shared client of
+  the application you run in), pass it as `MyKurveApi(client=my_client)`. You keep
+  ownership and close it yourself. Without it, each call opens and closes its own client.
 
 ### How to use 
 

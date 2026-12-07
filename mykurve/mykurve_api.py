@@ -4,6 +4,7 @@ import httpx
 import logging
 import pyotp
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Optional
 
@@ -39,15 +40,33 @@ def _parse_datetime(value) -> Optional[datetime]:
 class MyKurveApi:
     """mykurve API"""
 
-    def __init__(self, timeout: float = DEFAULT_TIMEOUT, attempts: int = DEFAULT_ATTEMPTS):
+    def __init__(
+        self,
+        timeout: float = DEFAULT_TIMEOUT,
+        attempts: int = DEFAULT_ATTEMPTS,
+        client: Optional[httpx.AsyncClient] = None,
+    ):
         """Create the API client.
 
         `timeout` is the number of seconds to wait for each request. `attempts` is how many
         times a request is tried when the connection fails or times out (1 means no retry).
+        `client` is an httpx.AsyncClient to send every request through, e.g. one shared by
+        the application; the caller owns it and closes it. Without one, each call opens
+        and closes its own client.
         """
         self._timeout = timeout
         self._attempts = max(1, attempts)
+        self._client = client
         _LOGGER.debug("MyKurveApi initialised (timeout=%ss, attempts=%s)", timeout, self._attempts)
+
+    @asynccontextmanager
+    async def _session(self):
+        """Yield the client passed to __init__, or a new one that is closed afterwards."""
+        if self._client is not None:
+            yield self._client
+        else:
+            async with httpx.AsyncClient() as client:
+                yield client
 
     async def _request(self, client: httpx.AsyncClient, method: str, url: str, **kwargs) -> httpx.Response:
         """Send a request, retrying when the connection fails or times out.
@@ -56,7 +75,10 @@ class MyKurveApi:
         """
         for attempt in range(1, self._attempts + 1):
             try:
-                return await client.request(method, url, timeout=self._timeout, **kwargs)
+                # A shared client may follow redirects by default; this library never has.
+                return await client.request(
+                    method, url, timeout=self._timeout, follow_redirects=False, **kwargs
+                )
             except httpx.TransportError as err:
                 # Covers timeouts as well as connection errors.
                 if attempt >= self._attempts:
@@ -93,7 +115,7 @@ class MyKurveApi:
         }
 
         try:
-            async with httpx.AsyncClient() as client:
+            async with self._session() as client:
                 response = await self._request(client, "POST", TOKEN, headers=headers, data=data)
 
                 if response.status_code == 200:
@@ -128,7 +150,7 @@ class MyKurveApi:
             raise RuntimeError('REQUEST [ %s ] failed! err: %s' % ("get_token", e)) from e
 
     async def get_accounts(self, token: str) -> Accounts:
-        async with httpx.AsyncClient() as client:
+        async with self._session() as client:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
@@ -143,7 +165,7 @@ class MyKurveApi:
             raise RuntimeError(f"Failed to retrieve account number: {response.status_code}")
 
     async def get_account_info(self, token: str, account_number: str) -> AccountInfo:
-        async with httpx.AsyncClient() as client:
+        async with self._session() as client:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
@@ -160,7 +182,7 @@ class MyKurveApi:
             raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
 
     async def get_dashboard(self, token: str, account_number: str) -> Dashboard:
-        async with httpx.AsyncClient() as client:
+        async with self._session() as client:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
@@ -216,7 +238,7 @@ class MyKurveApi:
             raise RuntimeError(f"Failed to retrieve account info: {response.status_code}")
 
     async def get_consumption_graph(self, token: str, account_number: str, timeRange: TimeRange, page: int) -> ConsumptionGraph:
-        async with httpx.AsyncClient() as client:
+        async with self._session() as client:
             headers = mykurve_headers.copy()
             headers["Authorization"] = f"Bearer {token}"
 
